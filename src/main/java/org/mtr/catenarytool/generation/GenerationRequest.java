@@ -22,8 +22,20 @@ public final class GenerationRequest {
         public String name = "";
         public String styleId = "";
         public String preset = "";
+        public String styleTemplate = "";
+        public String forcedForm = "";
+        public boolean connectorsCustomized;
         public List<NodeSpec> nodes = new ArrayList<>();
         public List<OverrideSpec> overrides = new ArrayList<>();
+        public List<ConnectorSpec> connectors = new ArrayList<>();
+        public Map<String, PartSpec> parts = new LinkedHashMap<>();
+    }
+
+    public static final class ConnectorSpec {
+        public double x;
+        public double y;
+        public double z;
+        public double yaw;
     }
 
     public static final class NodeSpec {
@@ -51,6 +63,7 @@ public final class GenerationRequest {
         public double poleOffset = 2.5;
         public double dropperSpacing = 6.0;
         public double anchorRopeLength = 1.2;
+        public double sectionLength = 500.0;
         public double designSpeed = 80.0;
         public double tension = 10.0;
         public int snapAngle = 8;

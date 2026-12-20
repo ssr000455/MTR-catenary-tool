@@ -1,5 +1,7 @@
 package org.mtr.catenarytool.generation;
 
+import net.minecraft.world.BlockView;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,6 +20,10 @@ public final class GenerationPlanner {
     }
 
     public static List<PlacementSpec> build(GenerationRequest request) {
+        return build(request, null);
+    }
+
+    public static List<PlacementSpec> build(GenerationRequest request, BlockView world) {
         List<PlacementSpec> result = new ArrayList<>();
         if (request == null || request.segments == null || request.profile == null) {
             return result;
@@ -39,17 +45,19 @@ public final class GenerationPlanner {
             if (total <= 1e-6) {
                 continue;
             }
-            String style = segment.styleId != null && STYLES.contains(segment.styleId)
+            String style = segment.styleTemplate != null && STYLES.contains(segment.styleTemplate)
+                    ? segment.styleTemplate
+                    : segment.styleId != null && STYLES.contains(segment.styleId)
                     ? segment.styleId
                     : segment.preset != null && STYLES.contains(segment.preset)
                     ? segment.preset
                     : STYLES.contains(profile.template) ? profile.template : STYLES.get(0);
-            String kind = "double_track_double_arm".equals(style) ? "double_arm"
-                    : "gantry".equals(style) ? "gantry" : "single_arm";
-            GenerationRequest.PartSpec armPart = part(request, kind);
-            GenerationRequest.PartSpec polePart = part(request, "pole");
-            GenerationRequest.PartSpec nodePart = part(request, "node");
-            String armBlock = primaryBlock(armPart);
+            Map<String, GenerationRequest.PartSpec> partsMap = segment.parts != null && !segment.parts.isEmpty()
+                    ? segment.parts : request.parts;
+            String styleKind = SupportRules.styleKind(style);
+            GenerationRequest.PartSpec armPart = part(partsMap, styleKind);
+            GenerationRequest.PartSpec polePart = part(partsMap, "pole");
+            GenerationRequest.PartSpec nodePart = part(partsMap, "node");
             String poleBlock = primaryBlock(polePart);
             String nodeBlock = primaryBlock(nodePart);
 
@@ -92,6 +100,9 @@ public final class GenerationPlanner {
             double height = clamp(profile.supportHeight, heightMin, heightMax);
             double baseSpacing = clamp(profile.mastSpacing, 8.0, 96.0);
             List<Double> positions = supportPositions(nodes, total, profile, baseSpacing);
+            double[] firstAnchor = null;
+            double[] lastAnchor = null;
+            int lastIndex = positions.size() - 1;
             for (int i = 0; i < positions.size(); i++) {
                 double at = positions.get(i);
                 Point point = pointAtDistance(nodes, at);
@@ -120,25 +131,99 @@ public final class GenerationPlanner {
                     anchorZ += override.offsetZ;
                     yaw = normalizeYaw(yaw + override.yawOffset);
                 }
+                double[] anchorInfo = new double[]{anchorX, anchorY, anchorZ,
+                        point.tangentX, point.tangentZ, yaw};
+                if (i == 0) {
+                    firstAnchor = anchorInfo;
+                }
+                if (i == lastIndex) {
+                    lastAnchor = anchorInfo;
+                }
+                SupportSiteInspector.Site site = SupportSiteInspector.inspect(world, centerX, centerY, centerZ,
+                        poleX, poleZ, height, point.tangentX, point.tangentZ);
+                SupportEnvironment environment = site.environment;
+                String effectiveKind = SupportRules.resolveKind(styleKind, segment.forcedForm,
+                        environment, site.platformNear);
+                boolean poleRequired = SupportRules.poleRequired(environment);
+                if (site.turnoutNear) {
+                    continue;
+                }
+                GenerationRequest.PartSpec effectiveArmPart = part(partsMap, effectiveKind);
+                String effectiveArmBlock = primaryBlock(effectiveArmPart);
                 if (placeSupports) {
-                    if (polePart != null && !poleBlock.isEmpty()) {
+                    if (poleRequired && polePart != null && !poleBlock.isEmpty()) {
                         addUnique(unique, new PlacementSpec(floor(poleX), floor(centerY), floor(poleZ),
                                 poleBlock, "pole", "pole",
                                 normalizeYaw(yaw + polePart.yawOffset), segment.id, i));
                     }
-                    if (armPart != null && !armBlock.isEmpty()) {
+                    if (effectiveArmPart != null && !effectiveArmBlock.isEmpty()) {
                         addUnique(unique, new PlacementSpec(floor(poleX), floor(centerY + height), floor(poleZ),
-                                armBlock, kind, kind,
-                                normalizeYaw(yaw + armPart.yawOffset), segment.id, i));
+                                effectiveArmBlock, effectiveKind, effectiveKind,
+                                normalizeYaw(yaw + effectiveArmPart.yawOffset), segment.id, i));
                     }
                 }
-                if (placeNodes && nodePart != null && !nodeBlock.isEmpty()) {
+                if (placeNodes && !segment.connectorsCustomized && nodePart != null && !nodeBlock.isEmpty()) {
                     addUnique(unique, new PlacementSpec(
                             floor(anchorX + nodePart.anchorX),
                             floor(anchorY + nodePart.anchorY),
                             floor(anchorZ + nodePart.anchorZ),
                             nodeBlock, "node", "node",
                             normalizeYaw(yaw + nodePart.yawOffset), segment.id, i));
+                }
+            }
+            if (placeNodes && nodePart != null && !nodeBlock.isEmpty()) {
+                double rope = Math.max(0.0, profile.anchorRopeLength);
+                if (firstAnchor != null) {
+                    addUnique(unique, new PlacementSpec(
+                            floor(firstAnchor[0] - firstAnchor[3] * rope),
+                            floor(firstAnchor[1] + nodePart.anchorY),
+                            floor(firstAnchor[2] - firstAnchor[4] * rope),
+                            nodeBlock, "anchor", "anchor",
+                            normalizeYaw(firstAnchor[5] + nodePart.yawOffset), segment.id, 0));
+                }
+                if (lastAnchor != null) {
+                    addUnique(unique, new PlacementSpec(
+                            floor(lastAnchor[0] + lastAnchor[3] * rope),
+                            floor(lastAnchor[1] + nodePart.anchorY),
+                            floor(lastAnchor[2] + lastAnchor[4] * rope),
+                            nodeBlock, "anchor", "anchor",
+                            normalizeYaw(lastAnchor[5] + nodePart.yawOffset), segment.id, lastIndex));
+                }
+                double sectionLength = profile.sectionLength;
+                if (!Double.isFinite(sectionLength) || sectionLength < 100.0) {
+                    sectionLength = 500.0;
+                }
+                int sectionIndex = 0;
+                for (double s = sectionLength; s < total - 1e-3; s += sectionLength) {
+                    Point point = pointAtDistance(nodes, s);
+                    double sectionYaw = snapYaw(Math.toDegrees(Math.atan2(point.tangentX, point.tangentZ)),
+                            profile.snapAngle);
+                    addUnique(unique, new PlacementSpec(
+                            floor(point.x + nodePart.anchorX),
+                            floor(point.y + height + nodePart.anchorY),
+                            floor(point.z + nodePart.anchorZ),
+                            nodeBlock, "section", "section",
+                            normalizeYaw(sectionYaw + nodePart.yawOffset), segment.id, sectionIndex));
+                    double jnx = -point.tangentZ;
+                    double jnz = point.tangentX;
+                    addUnique(unique, new PlacementSpec(
+                            floor(point.x + jnx + nodePart.anchorX),
+                            floor(point.y + height + nodePart.anchorY),
+                            floor(point.z + jnz + nodePart.anchorZ),
+                            nodeBlock, "jumper", "jumper",
+                            normalizeYaw(sectionYaw + nodePart.yawOffset), segment.id, sectionIndex));
+                    sectionIndex++;
+                }
+            }
+            if (placeNodes && segment.connectorsCustomized && segment.connectors != null
+                    && nodePart != null && !nodeBlock.isEmpty()) {
+                for (int ci = 0; ci < segment.connectors.size(); ci++) {
+                    GenerationRequest.ConnectorSpec connector = segment.connectors.get(ci);
+                    if (connector == null) {
+                        continue;
+                    }
+                    addUnique(unique, new PlacementSpec(floor(connector.x), floor(connector.y), floor(connector.z),
+                            nodeBlock, "node", "node", normalizeYaw(connector.yaw), segment.id, ci));
                 }
             }
         }
@@ -178,11 +263,11 @@ public final class GenerationPlanner {
         return positions;
     }
 
-    private static GenerationRequest.PartSpec part(GenerationRequest request, String id) {
-        if (request.parts == null) {
+    private static GenerationRequest.PartSpec part(Map<String, GenerationRequest.PartSpec> parts, String id) {
+        if (parts == null) {
             return null;
         }
-        return request.parts.get(id);
+        return parts.get(id);
     }
 
     private static String primaryBlock(GenerationRequest.PartSpec part) {

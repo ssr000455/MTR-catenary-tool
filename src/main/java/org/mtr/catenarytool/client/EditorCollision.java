@@ -57,17 +57,19 @@ public final class EditorCollision {
     }
 
     public static Hit checkSupport(BlockView world, EditorState.Support support, double extraX, double extraZ) {
-        if (world == null || support == null) {
+        if (world == null || support == null || support.avoided) {
             return null;
         }
-        int poleX = floor(support.poleX + extraX);
-        int poleZ = floor(support.poleZ + extraZ);
-        int baseY = floor(support.centerY);
-        int topY = floor(support.centerY + Math.max(1.0, support.height));
-        for (int y = baseY + 1; y <= topY; y++) {
-            Hit hit = checkBlock(world, support, poleX, y, poleZ);
-            if (hit != null) {
-                return hit;
+        if (support.poleRequired) {
+            int poleX = floor(support.poleX + extraX);
+            int poleZ = floor(support.poleZ + extraZ);
+            int baseY = floor(support.centerY);
+            int topY = floor(support.centerY + Math.max(1.0, support.height));
+            for (int y = baseY + 1; y <= topY; y++) {
+                Hit hit = checkBlock(world, support, poleX, y, poleZ);
+                if (hit != null) {
+                    return hit;
+                }
             }
         }
         int anchorX = floor(support.anchorX + extraX);

@@ -190,6 +190,15 @@ public final class SettingsScreen extends Screen {
         ry += 20;
         addNumberRow(rightX, ry, "settings.mtr_catenary_tool.profile.curve_min_radius",
                 () -> config.profile.curveMinRadius, v -> config.profile.curveMinRadius = v, 25.0, 100.0, 2000.0);
+        ry += 20;
+        addNumberRow(rightX, ry, "settings.mtr_catenary_tool.profile.section_length",
+                () -> config.profile.sectionLength, v -> config.profile.sectionLength = v, 100.0, 100.0, 5000.0);
+        ry += 20;
+        addButton(rightX, ry, colW, 18, Text.translatable("settings.mtr_catenary_tool.assets_button"), b -> {
+            if (client != null) {
+                client.setScreen(new AssetLibraryScreen(this));
+            }
+        });
     }
 
     private void nextTemplate() {

@@ -27,8 +27,9 @@ public final class AnchorCalibrationScreen extends Screen {
     private static final int ROW_H = 18;
     private static final int ROW_STEP = 22;
 
-    private final SettingsScreen parent;
-    private final CatenaryConfig config;
+    private final Screen parent;
+    private final Runnable closeSave;
+    private final Consumer<List<CatenaryConfig.MsdPart>> calibratedSave;
     private final List<CatenaryConfig.MsdPart> parts = new ArrayList<>();
     private final List<Row> rows = new ArrayList<>();
     private final Set<CatenaryConfig.MsdPart> touched = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -50,11 +51,29 @@ public final class AnchorCalibrationScreen extends Screen {
     }
 
     public AnchorCalibrationScreen(SettingsScreen parent, CatenaryConfig config, CatenaryConfig.MsdPart initial) {
-        super(Text.translatable("settings.mtr_catenary_tool.calibration.title"));
+        this(parent, config == null || config.msdMapping == null ? null : config.msdMapping.parts,
+                initial, Text.translatable("settings.mtr_catenary_tool.calibration.title"),
+                config == null ? () -> {
+                } : config::save,
+                newParts -> {
+                    if (config != null) {
+                        config.save();
+                    }
+                });
+    }
+
+    public AnchorCalibrationScreen(Screen parent, List<CatenaryConfig.MsdPart> sourceParts,
+                                   CatenaryConfig.MsdPart initial, Text title,
+                                   Runnable closeSave,
+                                   Consumer<List<CatenaryConfig.MsdPart>> calibratedSave) {
+        super(title);
         this.parent = parent;
-        this.config = config;
-        if (config.msdMapping != null && config.msdMapping.parts != null) {
-            for (CatenaryConfig.MsdPart part : config.msdMapping.parts) {
+        this.closeSave = closeSave == null ? () -> {
+        } : closeSave;
+        this.calibratedSave = calibratedSave == null ? newParts -> {
+        } : calibratedSave;
+        if (sourceParts != null) {
+            for (CatenaryConfig.MsdPart part : sourceParts) {
                 if (part != null) {
                     parts.add(part);
                 }
@@ -315,7 +334,7 @@ public final class AnchorCalibrationScreen extends Screen {
             }
         }
         touched.clear();
-        config.save();
+        calibratedSave.accept(parts);
         notice = Text.translatable("settings.mtr_catenary_tool.calibration.saved").getString();
         noticeColor = MtrTechTheme.SUCCESS;
         rebuild();
@@ -323,7 +342,7 @@ public final class AnchorCalibrationScreen extends Screen {
 
     @Override
     public void close() {
-        config.save();
+        closeSave.run();
         if (client != null) {
             client.setScreen(parent);
         }

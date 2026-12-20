@@ -42,7 +42,7 @@ public final class GenerationConfirmScreen extends Screen {
 
     private void rebuildPlan() {
         request = ClientGeneration.buildRequest(selectedOnly, mode);
-        plan = GenerationPlanner.build(request);
+        plan = GenerationPlanner.build(request, client == null ? null : client.world);
     }
 
     @Override
@@ -173,6 +173,11 @@ public final class GenerationConfirmScreen extends Screen {
                         String.format(Locale.ROOT, "%.1f", cfg.profile.tension),
                         String.format(Locale.ROOT, "%.1f", cfg.profile.dropperSpacing),
                         String.format(Locale.ROOT, "%.1f", cfg.profile.anchorRopeLength)),
+                x, y, MtrTechTheme.TEXT_SECONDARY);
+        y += 14;
+        context.drawTextWithShadow(textRenderer,
+                Text.translatable("generate.mtr_catenary_tool.profile_section",
+                        String.format(Locale.ROOT, "%.0f", cfg.profile.sectionLength)),
                 x, y, MtrTechTheme.TEXT_SECONDARY);
         y += 16;
         int listed = 0;

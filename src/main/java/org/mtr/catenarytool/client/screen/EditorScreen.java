@@ -126,6 +126,21 @@ public final class EditorScreen extends Screen {
     private float oldYaw;
 
     private final List<UiButton> buttons = new ArrayList<>();
+    private boolean leftButtonDown;
+    private boolean rightButtonDown;
+    private long leftPressStart;
+    private int leftPressX;
+    private int leftPressY;
+    private boolean leftMoved;
+    private boolean longPressFired;
+    private boolean gestureActive;
+    private long gestureSegmentId = -1L;
+    private double gestureStartX;
+    private double gestureStartY;
+    private double gestureBaseBulge;
+    private double gestureBaseStartY;
+    private double gestureBaseEndY;
+    private boolean gestureHistoryPushed;
 
     public EditorScreen(Screen parent) {
         super(Text.translatable("screen.mtr_catenary_tool.editor"));
@@ -162,9 +177,11 @@ public final class EditorScreen extends Screen {
         layout();
         rebuildButtons();
         applyTopDownCamera();
-        EditorState.setStatusMessage(pendingPoint
-                ? tr("editor.mtr_catenary_tool.hint_start")
-                : tr("editor.mtr_catenary_tool.hint_idle"));
+        if (EditorState.getStatusMessage() == null || EditorState.getStatusMessage().isEmpty()) {
+            EditorState.setStatusMessage(pendingPoint
+                    ? tr("editor.mtr_catenary_tool.hint_start")
+                    : tr("editor.mtr_catenary_tool.hint_idle"));
+        }
     }
 
     private void applyTopDownCamera() {
@@ -225,6 +242,22 @@ public final class EditorScreen extends Screen {
                 rightCollapsed = !rightCollapsed;
                 layout();
             }, false, false));
+        }
+        if (CatenaryConfig.get().preview.mobileFloatingButtons && width < 640) {
+            int fx = width - 40;
+            int fy = Math.max(topH + 40, viewY + viewH - 4 * 36 - 6);
+            final int menuButtonY = fy;
+            buttons.add(new UiButton(fx, fy, 36, 32, tr("editor.mtr_catenary_tool.tb_menu"),
+                    () -> openQuickMenu(fx - 4, menuButtonY), false, false));
+            fy += 36;
+            buttons.add(new UiButton(fx, fy, 36, 32, tr("editor.mtr_catenary_tool.tb_numeric"),
+                    this::openNumericEdit, false, false));
+            fy += 36;
+            buttons.add(new UiButton(fx, fy, 36, 32, tr("editor.mtr_catenary_tool.undo"),
+                    EditorState::undo, false, false));
+            fy += 36;
+            buttons.add(new UiButton(fx, fy, 36, 32, tr("editor.mtr_catenary_tool.redo"),
+                    EditorState::redo, false, false));
         }
 
         // 顶栏预设按钮
@@ -374,6 +407,12 @@ public final class EditorScreen extends Screen {
             setNoticeRaw(tr(on ? "editor.mtr_catenary_tool.notice_vertical_curve_on"
                     : "editor.mtr_catenary_tool.notice_vertical_curve_off"));
         }, false));
+        items.add(new ToolbarItem(tr("editor.mtr_catenary_tool.tb_assets"), () -> {
+            EditorState.saveDraft();
+            if (client != null) {
+                client.setScreen(new AssetLibraryScreen(this));
+            }
+        }, false));
         items.add(new ToolbarItem(tr("editor.mtr_catenary_tool.map"), () -> {
             EditorState.saveDraft();
             if (client != null) {
@@ -386,17 +425,35 @@ public final class EditorScreen extends Screen {
             }
         }, false));
         items.add(new ToolbarItem(tr("editor.mtr_catenary_tool.clear"), this::confirmClearDraft, true));
+        items.add(new ToolbarItem(tr("editor.mtr_catenary_tool.tb_numeric"), this::openNumericEdit, false));
+        items.add(new ToolbarItem(tr("editor.mtr_catenary_tool.tb_slope_plus"), () -> adjustSlope(0.5), false));
+        items.add(new ToolbarItem(tr("editor.mtr_catenary_tool.tb_slope_minus"), () -> adjustSlope(-0.5), false));
         items.add(new ToolbarItem(tr("editor.mtr_catenary_tool.close"), this::close, false));
         return items;
     }
 
     private void deleteSelection() {
+        if (client == null) {
+            return;
+        }
         if (selectedNodeId >= 0 && selectedNodeSegmentId >= 0) {
-            EditorState.removeNode(selectedNodeSegmentId, selectedNodeId);
-            selectedNodeId = -1;
-            setNoticeRaw(tr("editor.mtr_catenary_tool.node_deleted"));
-        } else if (EditorState.deleteSelected()) {
-            setNoticeRaw(tr("editor.mtr_catenary_tool.segment_deleted"));
+            client.setScreen(new ConfirmActionScreen(this,
+                    Text.translatable("editor.mtr_catenary_tool.confirm_delete_title"),
+                    Text.translatable("editor.mtr_catenary_tool.confirm_delete_node"),
+                    () -> {
+                        EditorState.removeNode(selectedNodeSegmentId, selectedNodeId);
+                        selectedNodeId = -1;
+                        setNoticeRaw(tr("editor.mtr_catenary_tool.node_deleted"));
+                    }));
+        } else if (EditorState.getSelectedCount() > 0) {
+            client.setScreen(new ConfirmActionScreen(this,
+                    Text.translatable("editor.mtr_catenary_tool.confirm_delete_title"),
+                    Text.translatable("editor.mtr_catenary_tool.confirm_delete_selection"),
+                    () -> {
+                        if (EditorState.deleteSelected()) {
+                            setNoticeRaw(tr("editor.mtr_catenary_tool.segment_deleted"));
+                        }
+                    }));
         }
     }
 
@@ -445,6 +502,219 @@ public final class EditorScreen extends Screen {
         String remaining = result.remainingIssues > 0
                 ? tr("editor.mtr_catenary_tool.notice_fix_remaining", result.remainingIssues) : "";
         setNoticeRaw(tr("editor.mtr_catenary_tool.notice_fix_done", result.fixed, detail, remaining));
+    }
+
+    private void adjustSlope(double delta) {
+        int changed = EditorState.adjustSelectedSlope(delta);
+        if (changed > 0) {
+            setNoticeRaw(tr("editor.mtr_catenary_tool.notice_slope_changed", changed,
+                    String.format(Locale.ROOT, "%+.1f", delta)));
+        } else {
+            setNoticeRaw(tr("editor.mtr_catenary_tool.notice_slope_select"));
+        }
+    }
+
+    private void openNumericEdit() {
+        if (client == null) {
+            return;
+        }
+        if (selectedNodeSegmentId >= 0 && selectedNodeId >= 0) {
+            EditorState.DraftSegment segment = EditorState.getSegment(selectedNodeSegmentId);
+            EditorState.DraftNode node = null;
+            if (segment != null) {
+                for (EditorState.DraftNode candidate : segment.nodes) {
+                    if (candidate.id == selectedNodeId) {
+                        node = candidate;
+                        break;
+                    }
+                }
+            }
+            if (node == null) {
+                setNoticeRaw(tr("editor.mtr_catenary_tool.notice_numeric_select"));
+                return;
+            }
+            final long segId = selectedNodeSegmentId;
+            final long nodeId = selectedNodeId;
+            List<NumericEditScreen.Field> fields = List.of(
+                    new NumericEditScreen.Field("numeric.x", node.x, -30000000, 30000000, 0.5),
+                    new NumericEditScreen.Field("numeric.y", node.y, -64, 320, 0.5),
+                    new NumericEditScreen.Field("numeric.z", node.z, -30000000, 30000000, 0.5),
+                    new NumericEditScreen.Field("numeric.yaw", node.yaw, -180, 180, 1.0),
+                    new NumericEditScreen.Field("numeric.pitch", node.pitch, -90, 90, 1.0));
+            client.setScreen(new NumericEditScreen(this,
+                    Text.translatable("editor.mtr_catenary_tool.numeric_node_title"), fields, values -> {
+                        EditorState.updateNode(segId, nodeId, values[0], values[1], values[2], values[3], values[4]);
+                        EditorState.setStatusMessage(tr("editor.mtr_catenary_tool.notice_numeric_applied"));
+                    }));
+            return;
+        }
+        if (EditorState.getSelectedCount() >= 1) {
+            EditorState.DraftSegment segment = EditorState.getSelectedSegments().get(0);
+            if (segment == null || segment.nodes.size() < 2) {
+                setNoticeRaw(tr("editor.mtr_catenary_tool.notice_numeric_select"));
+                return;
+            }
+            EditorState.DraftNode first = segment.nodes.get(0);
+            EditorState.DraftNode last = segment.nodes.get(segment.nodes.size() - 1);
+            final long segId = segment.id;
+            List<NumericEditScreen.Field> fields = List.of(
+                    new NumericEditScreen.Field("numeric.start_x", first.x, -30000000, 30000000, 0.5),
+                    new NumericEditScreen.Field("numeric.start_y", first.y, -64, 320, 0.5),
+                    new NumericEditScreen.Field("numeric.start_z", first.z, -30000000, 30000000, 0.5),
+                    new NumericEditScreen.Field("numeric.end_x", last.x, -30000000, 30000000, 0.5),
+                    new NumericEditScreen.Field("numeric.end_y", last.y, -64, 320, 0.5),
+                    new NumericEditScreen.Field("numeric.end_z", last.z, -30000000, 30000000, 0.5),
+                    new NumericEditScreen.Field("numeric.bulge", segment.curveBulge, -64, 64, 0.5));
+            client.setScreen(new NumericEditScreen(this,
+                    Text.translatable("editor.mtr_catenary_tool.numeric_segment_title"), fields, values -> {
+                        EditorState.applySegmentEndpoints(segId, values[0], values[1], values[2],
+                                values[3], values[4], values[5], values[6]);
+                        EditorState.setStatusMessage(tr("editor.mtr_catenary_tool.notice_numeric_applied"));
+                    }));
+            return;
+        }
+        setNoticeRaw(tr("editor.mtr_catenary_tool.notice_numeric_select"));
+    }
+
+    private void beginGesture(double mx, double my) {
+        long segId = -1L;
+        if (EditorState.getSelectedCount() == 1) {
+            segId = EditorState.getSelectedSegments().get(0).id;
+        }
+        if (segId < 0L) {
+            Long near = nearestSegment(mx, my, 20.0);
+            if (near != null) {
+                segId = near;
+            }
+        }
+        if (segId < 0L) {
+            EditorState.Support support = EditorState.nearestSupport(screenToWorldX(mx), screenToWorldZ(my),
+                    Math.max(2.0, 16.0 / scale));
+            if (support != null) {
+                segId = support.segmentId;
+            }
+        }
+        nodeDragging = false;
+        dragMoved = false;
+        dragSupportSegmentId = -1;
+        dragSupportIndex = -1;
+        boxSelecting = false;
+        panning = false;
+        pendingPoint = false;
+        menuOpen = false;
+        if (segId < 0L) {
+            gestureActive = false;
+            setNoticeRaw(tr("editor.mtr_catenary_tool.notice_gesture_no_path"));
+            return;
+        }
+        EditorState.DraftSegment segment = EditorState.getSegment(segId);
+        if (segment == null || segment.nodes.size() < 2) {
+            gestureActive = false;
+            setNoticeRaw(tr("editor.mtr_catenary_tool.notice_gesture_no_path"));
+            return;
+        }
+        gestureActive = true;
+        gestureHistoryPushed = false;
+        gestureSegmentId = segId;
+        gestureStartX = mx;
+        gestureStartY = my;
+        gestureBaseBulge = segment.curveBulge;
+        gestureBaseStartY = segment.nodes.get(0).y;
+        gestureBaseEndY = segment.nodes.get(segment.nodes.size() - 1).y;
+        EditorState.selectSegment(segId);
+        selectedNodeId = -1;
+        selectedNodeSegmentId = -1;
+        setNoticeRaw(tr("editor.mtr_catenary_tool.notice_gesture_adjust", "0.00", "0.00"));
+    }
+
+    private void updateGesture(double mx, double my) {
+        if (!gestureActive) {
+            return;
+        }
+        double dx = mx - gestureStartX;
+        double dy = my - gestureStartY;
+        double bulge = gestureBaseBulge + dx / Math.max(0.5, scale) * 0.2;
+        double endY = gestureBaseEndY - dy / Math.max(0.5, scale);
+        if (!gestureHistoryPushed && (Math.abs(dx) > 1.0 || Math.abs(dy) > 1.0)) {
+            EditorState.pushHistory();
+            gestureHistoryPushed = true;
+        }
+        if (gestureHistoryPushed) {
+            EditorState.applyGestureGeometrySilent(gestureSegmentId, bulge, gestureBaseStartY, endY);
+            setNoticeRaw(tr("editor.mtr_catenary_tool.notice_gesture_adjust",
+                    String.format(Locale.ROOT, "%+.2f", bulge - gestureBaseBulge),
+                    String.format(Locale.ROOT, "%+.2f", endY - gestureBaseEndY)));
+        }
+    }
+
+    private void finishGesture() {
+        gestureActive = false;
+        gestureHistoryPushed = false;
+        gestureSegmentId = -1L;
+    }
+
+    private void updateLongPress() {
+        if (!leftButtonDown || gestureActive || longPressFired || menuOpen || leftPressStart <= 0L) {
+            return;
+        }
+        if (client == null || client.currentScreen != this) {
+            return;
+        }
+        if (leftMoved || System.currentTimeMillis() - leftPressStart < 500L) {
+            return;
+        }
+        if (!isInsideView(mouseX, mouseY)) {
+            return;
+        }
+        longPressFired = true;
+        pendingPoint = false;
+        nodeDragging = false;
+        dragMoved = false;
+        dragSupportSegmentId = -1;
+        dragSupportIndex = -1;
+        boxSelecting = false;
+        panning = false;
+        Long segId = nearestSegment(mouseX, mouseY, 18.0);
+        if (segId == null) {
+            EditorState.Support support = EditorState.nearestSupport(screenToWorldX(mouseX), screenToWorldZ(mouseY),
+                    Math.max(2.0, 14.0 / scale));
+            if (support != null) {
+                segId = support.segmentId;
+            }
+        }
+        if (segId != null) {
+            openContextMenu(segId, (int) mouseX, (int) mouseY);
+        } else {
+            openQuickMenu((int) mouseX, (int) mouseY);
+        }
+    }
+
+    private void openQuickMenu(int mx, int my) {
+        menuEntries.clear();
+        menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.menu_numeric"), this::openNumericEdit, false));
+        menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.undo"), EditorState::undo, false));
+        menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.redo"), EditorState::redo, false));
+        menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.save"), () -> {
+            boolean ok = EditorState.saveDraft();
+            setNoticeRaw(tr(ok ? "editor.mtr_catenary_tool.saved" : "editor.mtr_catenary_tool.save_failed"));
+        }, false));
+        menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.tb_assets"), () -> {
+            EditorState.saveDraft();
+            if (client != null) {
+                client.setScreen(new AssetLibraryScreen(this));
+            }
+        }, false));
+        menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.snap"), () -> {
+            EditorState.toggleSnapAll();
+            setNoticeRaw(tr("editor.mtr_catenary_tool.left_snap", EditorState.snapSummary()));
+        }, false));
+        menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.menu_cancel"), () -> {
+        }, false));
+        menuX = Math.max(2, Math.min(width - menuW - 2, mx));
+        menuItemH = Math.max(18, Math.min(30, (height - 8) / Math.max(1, menuEntries.size())));
+        int totalH = menuEntries.size() * menuItemH + 6;
+        menuY = Math.max(2, Math.min(height - totalH - 2, my));
+        menuOpen = true;
     }
 
     private void confirmClearDraft() {
@@ -558,6 +828,7 @@ public final class EditorScreen extends Screen {
         applyTopDownCamera();
         rebuildButtons();
         updateHoverBlock();
+        updateLongPress();
         renderBackground(context);
         drawMap(context);
         drawStatusBar(context);
@@ -709,6 +980,10 @@ public final class EditorScreen extends Screen {
         drawTrimmed(context, tr("editor.mtr_catenary_tool.panel_group", group),
                 rx, y, maxTextW, MtrTechTheme.TEXT_SECONDARY);
         y += 13;
+        drawTrimmed(context, tr("editor.mtr_catenary_tool.panel_forced_form",
+                EditorState.forcedFormDisplay(seg.forcedForm)),
+                rx, y, maxTextW, MtrTechTheme.TEXT_SECONDARY);
+        y += 13;
         drawTrimmed(context, tr("editor.mtr_catenary_tool.panel_color",
                 String.format(Locale.ROOT, "%08X", EditorState.colorOf(seg))),
                 rx, y, maxTextW, MtrTechTheme.TEXT_SECONDARY);
@@ -716,6 +991,12 @@ public final class EditorScreen extends Screen {
         context.drawTextWithShadow(textRenderer,
                 tr("hud.mtr_catenary_tool.field.node", seg.nodes.size()),
                 rx, y, MtrTechTheme.TEXT_SECONDARY);
+        y += 13;
+        int connectorCount = EditorState.listConnectors(seg).size();
+        drawTrimmed(context, tr("editor.mtr_catenary_tool.panel_connectors", connectorCount,
+                tr(seg.connectorsCustomized ? "editor.mtr_catenary_tool.connectors_custom"
+                        : "editor.mtr_catenary_tool.connectors_auto")),
+                rx, y, maxTextW, MtrTechTheme.TEXT_SECONDARY);
         y += 13;
         EditorState.Metrics m = EditorState.metricsOf(List.of(seg));
         drawTrimmed(context, tr("editor.mtr_catenary_tool.panel_length_radius",
@@ -803,6 +1084,7 @@ public final class EditorScreen extends Screen {
         }
 
         drawSampling(context);
+        drawConnectors(context);
         drawWires(context);
         drawSupports(context);
         drawHoverBlock(context);
@@ -875,6 +1157,26 @@ public final class EditorScreen extends Screen {
         }
     }
 
+    private void drawConnectors(DrawContext context) {
+        CatenaryConfig config = CatenaryConfig.get();
+        if (!config.preview.showConnectionHint) {
+            return;
+        }
+        int connectorColor = MtrTechTheme.parseHex(config.preview.warningColor, MtrTechTheme.WARNING);
+        for (EditorState.DraftSegment segment : EditorState.getSegments()) {
+            List<EditorState.DraftConnector> connectors = EditorState.listConnectors(segment);
+            for (int i = 0; i < connectors.size(); i++) {
+                EditorState.DraftConnector connector = connectors.get(i);
+                int sx = (int) Math.round(worldToScreenX(connector.x));
+                int sz = (int) Math.round(worldToScreenZ(connector.z));
+                context.fill(sx - 2, sz - 2, sx + 3, sz + 3, 0xCC0D1218);
+                context.drawBorder(sx - 2, sz - 2, 5, 5, connectorColor);
+                context.drawTextWithShadow(textRenderer, String.valueOf(i + 1), sx + 4, sz - 4,
+                        MtrTechTheme.TEXT_SECONDARY);
+            }
+        }
+    }
+
     private void drawWires(DrawContext context) {
         CatenaryConfig config = CatenaryConfig.get();
         if (!config.preview.showConnectionHint) {
@@ -894,6 +1196,9 @@ public final class EditorScreen extends Screen {
             for (int i = 1; i < supports.size(); i++) {
                 EditorState.Support a = supports.get(i - 1);
                 EditorState.Support b = supports.get(i);
+                if (a.avoided || b.avoided) {
+                    continue;
+                }
                 drawMapLine(context,
                         (int) Math.round(worldToScreenX(a.anchorX)), (int) Math.round(worldToScreenZ(a.anchorZ)),
                         (int) Math.round(worldToScreenX(b.anchorX)), (int) Math.round(worldToScreenZ(b.anchorZ)),
@@ -943,6 +1248,7 @@ public final class EditorScreen extends Screen {
         CatenaryConfig previewConfig = CatenaryConfig.get();
         int successColor = MtrTechTheme.parseHex(previewConfig.preview.catenaryColor, MtrTechTheme.SUCCESS);
         int warningColor = MtrTechTheme.parseHex(previewConfig.preview.warningColor, MtrTechTheme.WARNING);
+        int errorColor = MtrTechTheme.parseHex(previewConfig.preview.errorColor, MtrTechTheme.ERROR);
         int highlightColor = MtrTechTheme.parseHex(previewConfig.preview.highlightColor, MtrTechTheme.ACCENT);
         hoverSupport = isInsideView(mouseX, mouseY)
                 ? EditorState.nearestSupport(screenToWorldX(mouseX), screenToWorldZ(mouseY), Math.max(2.0, 12.0 / scale))
@@ -955,23 +1261,34 @@ public final class EditorScreen extends Screen {
             boolean hover = hoverSupport != null && hoverSupport.segmentId == support.segmentId
                     && hoverSupport.index == support.index;
             boolean dragging = dragSupportSegmentId == support.segmentId && dragSupportIndex == support.index;
-            int color = support.locked ? warningColor : successColor;
+            int color = support.avoided ? errorColor : (support.locked ? warningColor : successColor);
             if (hover || dragging) {
                 color = highlightColor;
             }
-            if (support.locked) {
+            if ((support.locked || !support.poleRequired) && support.poleRequired) {
                 drawMapLine(context, px, pz, ax, az, warningColor, Math.max(1, (int) Math.round(previewConfig.preview.lineWidth)));
             }
-            context.fill(px - 3, pz - 3, px + 4, pz + 4, 0xCC0D1218);
-            context.drawBorder(px - 3, pz - 3, 7, 7, color);
-            context.fill(px - 1, pz - 1, px + 2, pz + 2, color);
-            if (previewConfig.preview.showAnchorSphere && support.kind != null && !"pole".equals(support.kind)) {
+            if (support.poleRequired && !support.avoided) {
+                context.fill(px - 3, pz - 3, px + 4, pz + 4, 0xCC0D1218);
+                context.drawBorder(px - 3, pz - 3, 7, 7, color);
+                context.fill(px - 1, pz - 1, px + 2, pz + 2, color);
+            }
+            if (previewConfig.preview.showAnchorSphere || support.avoided) {
                 context.fill(ax - 2, az - 2, ax + 3, az + 3, color);
+                if (support.avoided) {
+                    drawMapLine(context, ax - 3, az - 3, ax + 3, az + 3, color, 1);
+                    drawMapLine(context, ax - 3, az + 3, ax + 3, az - 3, color, 1);
+                }
             }
             if (hover) {
                 String info = tr("editor.mtr_catenary_tool.support_info", support.index + 1,
                         support.heightLabel(), support.staggerLabel(), support.spacingLabel(),
                         support.locked ? tr("editor.mtr_catenary_tool.support_locked_suffix") : "");
+                info += " | " + tr("editor.mtr_catenary_tool.support_env_label",
+                        tr(support.environment.translationKey()),
+                        tr("settings.mtr_catenary_tool.mapping.part." + support.kind),
+                        support.avoided ? tr("editor.mtr_catenary_tool.support_avoided_suffix") : "");
+                info = textRenderer.trimToWidth(info, Math.max(40, viewW - 16));
                 int tw = textRenderer.getWidth(info) + 8;
                 int bx = Math.max(viewX + 4, Math.min(viewX + viewW - tw - 4, px + 6));
                 int by = Math.max(viewY + 4, Math.min(viewY + viewH - 18, pz - 18));
@@ -1171,6 +1488,18 @@ public final class EditorScreen extends Screen {
     public boolean mouseClicked(double mx, double my, int button) {
         this.mouseX = mx;
         this.mouseY = my;
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            leftButtonDown = true;
+            leftPressStart = 0L;
+            leftMoved = false;
+            longPressFired = false;
+        } else if (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
+            rightButtonDown = true;
+        }
+        if (leftButtonDown && rightButtonDown && isInsideView(mx, my) && !menuOpen) {
+            beginGesture(mx, my);
+            return true;
+        }
         if (menuOpen) {
             if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
                 int h = menuEntries.size() * menuItemH + 6;
@@ -1197,6 +1526,13 @@ public final class EditorScreen extends Screen {
         }
         if (!isInsideView(mx, my)) {
             return super.mouseClicked(mx, my, button);
+        }
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            leftPressStart = System.currentTimeMillis();
+            leftPressX = (int) mx;
+            leftPressY = (int) my;
+            leftMoved = false;
+            longPressFired = false;
         }
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             NodeHit hit = nearestNode(mx, my, 12.0);
@@ -1385,6 +1721,13 @@ public final class EditorScreen extends Screen {
     public boolean mouseDragged(double mx, double my, int button, double deltaX, double deltaY) {
         this.mouseX = mx;
         this.mouseY = my;
+        if (gestureActive) {
+            updateGesture(mx, my);
+            return true;
+        }
+        if (leftButtonDown && Math.hypot(mx - leftPressX, my - leftPressY) > 4.0) {
+            leftMoved = true;
+        }
         if (dragSupportSegmentId >= 0 && dragSupportIndex >= 0) {
             if (Math.hypot(mx - dragSupportStartScreenX, my - dragSupportStartScreenY) > 2.0) {
                 dragSupportMoved = true;
@@ -1442,6 +1785,28 @@ public final class EditorScreen extends Screen {
     public boolean mouseReleased(double mx, double my, int button) {
         this.mouseX = mx;
         this.mouseY = my;
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            leftButtonDown = false;
+            leftPressStart = 0L;
+        } else if (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
+            rightButtonDown = false;
+        }
+        if (gestureActive) {
+            finishGesture();
+            leftButtonDown = false;
+            rightButtonDown = false;
+            return true;
+        }
+        if (longPressFired && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            longPressFired = false;
+            nodeDragging = false;
+            dragMoved = false;
+            dragSupportSegmentId = -1;
+            dragSupportIndex = -1;
+            boxSelecting = false;
+            panning = false;
+            return true;
+        }
         if (dragSupportSegmentId >= 0 && dragSupportIndex >= 0) {
             if (dragSupportMoved) {
                 setNoticeRaw(tr("editor.mtr_catenary_tool.support_adjusted", dragSupportIndex + 1));
@@ -1557,6 +1922,43 @@ public final class EditorScreen extends Screen {
             String group = EditorState.cycleSegmentGroup(segId);
             setNoticeRaw(tr("editor.mtr_catenary_tool.notice_group", EditorState.groupDisplayName(group)));
         }, false));
+        menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.menu_forced_form"), () -> {
+            String form = EditorState.cycleSegmentForcedForm(segId);
+            setNoticeRaw(tr("editor.mtr_catenary_tool.notice_forced_form", EditorState.forcedFormDisplay(form)));
+        }, false));
+        menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.menu_add_connector"), () -> {
+            long connectorId = EditorState.addConnectorAt(segId, screenToWorldX(mx), screenToWorldZ(my));
+            setNoticeRaw(connectorId >= 0
+                    ? tr("editor.mtr_catenary_tool.notice_connector_added")
+                    : tr("editor.mtr_catenary_tool.notice_connector_add_failed"));
+        }, false));
+        menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.menu_remove_connector"), () -> {
+            long removed = EditorState.removeNearestConnector(segId, screenToWorldX(mx), screenToWorldZ(my),
+                    Math.max(2.0, 14.0 / scale));
+            setNoticeRaw(removed >= 0
+                    ? tr("editor.mtr_catenary_tool.notice_connector_removed")
+                    : tr("editor.mtr_catenary_tool.notice_no_connector"));
+        }, false));
+        menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.menu_connector_prev"), () -> {
+            boolean moved = EditorState.moveNearestConnector(segId, screenToWorldX(mx), screenToWorldZ(my),
+                    Math.max(2.0, 14.0 / scale), -1);
+            setNoticeRaw(moved
+                    ? tr("editor.mtr_catenary_tool.notice_connector_moved")
+                    : tr("editor.mtr_catenary_tool.notice_no_connector"));
+        }, false));
+        menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.menu_connector_next"), () -> {
+            boolean moved = EditorState.moveNearestConnector(segId, screenToWorldX(mx), screenToWorldZ(my),
+                    Math.max(2.0, 14.0 / scale), 1);
+            setNoticeRaw(moved
+                    ? tr("editor.mtr_catenary_tool.notice_connector_moved")
+                    : tr("editor.mtr_catenary_tool.notice_no_connector"));
+        }, false));
+        menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.menu_reset_connectors"), () -> {
+            boolean reset = EditorState.clearCustomConnectors(segId);
+            setNoticeRaw(reset
+                    ? tr("editor.mtr_catenary_tool.notice_connector_reset")
+                    : tr("editor.mtr_catenary_tool.notice_connectors_auto"));
+        }, false));
         menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.menu_add_node"), () -> {
             addNodeAt(mx, my);
         }, false));
@@ -1580,11 +1982,22 @@ public final class EditorScreen extends Screen {
             EditorState.selectSegment(segId);
             runAutoFix();
         }, false));
+        menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.menu_numeric"), () -> {
+            EditorState.selectSegment(segId);
+            openNumericEdit();
+        }, false));
         menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.menu_delete_path"), () -> {
-            EditorState.removeSegment(segId);
-            selectedNodeSegmentId = -1;
-            selectedNodeId = -1;
-            setNoticeRaw(tr("editor.mtr_catenary_tool.notice_path_deleted", segId));
+            if (client != null) {
+                client.setScreen(new ConfirmActionScreen(this,
+                        Text.translatable("editor.mtr_catenary_tool.confirm_delete_title"),
+                        Text.translatable("editor.mtr_catenary_tool.confirm_delete_path", segId),
+                        () -> {
+                            EditorState.removeSegment(segId);
+                            selectedNodeSegmentId = -1;
+                            selectedNodeId = -1;
+                            setNoticeRaw(tr("editor.mtr_catenary_tool.notice_path_deleted", segId));
+                        }));
+            }
         }, true));
         menuEntries.add(new MenuEntry(tr("editor.mtr_catenary_tool.menu_cancel"), () -> {
         }, false));

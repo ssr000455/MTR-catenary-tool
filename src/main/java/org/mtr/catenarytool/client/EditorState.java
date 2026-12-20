@@ -9,8 +9,12 @@ import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
 import org.mtr.catenarytool.MtrCatenaryTool;
+import org.mtr.catenarytool.assets.AssetLibrary;
 import org.mtr.catenarytool.compat.ModCompatibility;
 import org.mtr.catenarytool.config.CatenaryConfig;
+import org.mtr.catenarytool.generation.SupportEnvironment;
+import org.mtr.catenarytool.generation.SupportRules;
+import org.mtr.catenarytool.generation.SupportSiteInspector;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -342,29 +346,92 @@ public final class EditorState {
 
     public static String getStyleId() {
         CatenaryConfig config = CatenaryConfig.get();
+        String custom = config != null && config.profile != null ? config.profile.styleId : null;
+        if (custom != null && !custom.isEmpty()) {
+            AssetLibrary library = AssetLibrary.get();
+            AssetLibrary.StyleDefinition style = library.findStyleByKey(custom);
+            if (style != null && style.enabled && library.isGroupEnabled(style.groupId)) {
+                return custom;
+            }
+        }
         String template = config != null && config.profile != null ? config.profile.template : null;
         return template != null && CatenaryConfig.TEMPLATE_IDS.contains(template)
                 ? template : CatenaryConfig.TEMPLATE_IDS.get(0);
+    }
+
+    public static boolean isStyleAvailable(String styleId) {
+        if (styleId == null) {
+            return false;
+        }
+        if (CatenaryConfig.TEMPLATE_IDS.contains(styleId)) {
+            return true;
+        }
+        AssetLibrary library = AssetLibrary.get();
+        AssetLibrary.StyleDefinition style = library.findStyleByKey(styleId);
+        return style != null && style.enabled && library.isGroupEnabled(style.groupId);
+    }
+
+    public static String styleTemplateOf(String styleId) {
+        if (styleId != null && styleId.startsWith("style_")) {
+            AssetLibrary.StyleDefinition style = AssetLibrary.get().findStyleByKey(styleId);
+            if (style != null) {
+                return style.template;
+            }
+        }
+        return styleId != null && CatenaryConfig.TEMPLATE_IDS.contains(styleId)
+                ? styleId : CatenaryConfig.TEMPLATE_IDS.get(0);
+    }
+
+    public static List<CatenaryConfig.MsdPart> styleParts(String styleId) {
+        if (styleId != null && styleId.startsWith("style_")) {
+            AssetLibrary.StyleDefinition style = AssetLibrary.get().findStyleByKey(styleId);
+            if (style != null) {
+                return AssetLibrary.get().resolveParts(style);
+            }
+        }
+        CatenaryConfig config = CatenaryConfig.get();
+        if (config != null && config.msdMapping != null && config.msdMapping.parts != null) {
+            return AssetLibrary.copyParts(config.msdMapping.parts);
+        }
+        return AssetLibrary.defaultParts();
     }
 
     /**
      * 切换编辑器内样式；仅重算当前选区/草稿的校验结果，不触碰世界。
      */
     public static boolean setStyleId(String styleId) {
-        if (styleId == null || !CatenaryConfig.TEMPLATE_IDS.contains(styleId)) {
+        if (styleId == null) {
             return false;
         }
         CatenaryConfig config = CatenaryConfig.get();
+        if (CatenaryConfig.TEMPLATE_IDS.contains(styleId)) {
+            if (styleId.equals(getStyleId())
+                    && (config.profile.styleId == null || config.profile.styleId.isEmpty())) {
+                return false;
+            }
+            config.profile.template = styleId;
+            config.profile.styleId = "";
+            config.save();
+            return true;
+        }
+        if (!isStyleAvailable(styleId)) {
+            return false;
+        }
         if (styleId.equals(getStyleId())) {
             return false;
         }
-        config.profile.template = styleId;
+        AssetLibrary.StyleDefinition style = AssetLibrary.get().findStyleByKey(styleId);
+        if (style == null) {
+            return false;
+        }
+        config.profile.styleId = styleId;
+        config.profile.template = style.template;
         config.save();
         return true;
     }
 
     public static String cycleStyleId() {
-        List<String> styles = CatenaryConfig.TEMPLATE_IDS;
+        List<String> styles = AssetLibrary.get().enabledStyleIds();
         int index = styles.indexOf(getStyleId());
         String next = styles.get((index + 1) % styles.size());
         setStyleId(next);
@@ -372,32 +439,49 @@ public final class EditorState {
     }
 
     public static String styleName(String styleId) {
-        return Text.translatable("template.mtr_catenary_tool." + styleId).getString();
+        if (styleId != null && styleId.startsWith("style_")) {
+            AssetLibrary.StyleDefinition style = AssetLibrary.get().findStyleByKey(styleId);
+            if (style != null) {
+                return style.name == null || style.name.isEmpty()
+                        ? Text.translatable("assets.mtr_catenary_tool.unnamed_style").getString()
+                        : style.name;
+            }
+        }
+        return Text.translatable("template.mtr_catenary_tool." + styleTemplateOf(styleId)).getString();
     }
 
     public static List<String> requiredPartsForStyle(String styleId) {
-        if ("double_track_double_arm".equals(styleId)) {
+        String template = styleTemplateOf(styleId);
+        if ("double_track_double_arm".equals(template)) {
             return List.of("pole", "double_arm", "node");
         }
-        if ("gantry".equals(styleId)) {
+        if ("gantry".equals(template)) {
             return List.of("pole", "gantry", "node");
         }
         return List.of("pole", "single_arm", "node");
     }
 
     public static boolean isStyleCalibrated(String styleId) {
+        if (styleId != null && styleId.startsWith("style_")) {
+            AssetLibrary.StyleDefinition style = AssetLibrary.get().findStyleByKey(styleId);
+            if (style == null || !style.calibrated) {
+                return false;
+            }
+            List<CatenaryConfig.MsdPart> parts = styleParts(styleId);
+            for (String partId : requiredPartsForStyle(styleId)) {
+                CatenaryConfig.MsdPart match = AssetLibrary.findPart(parts, partId);
+                if (match == null || match.blockIds == null || match.blockIds.isEmpty()) {
+                    return false;
+                }
+            }
+            return true;
+        }
         CatenaryConfig config = CatenaryConfig.get();
         if (config == null || config.msdMapping == null || config.msdMapping.parts == null) {
             return false;
         }
         for (String partId : requiredPartsForStyle(styleId)) {
-            CatenaryConfig.MsdPart match = null;
-            for (CatenaryConfig.MsdPart part : config.msdMapping.parts) {
-                if (part != null && partId.equals(part.id)) {
-                    match = part;
-                    break;
-                }
-            }
+            CatenaryConfig.MsdPart match = findPart(config, partId);
             if (match == null || !match.calibrated || match.blockIds == null || match.blockIds.isEmpty()) {
                 return false;
             }
@@ -710,11 +794,17 @@ public final class EditorState {
         public final double spacing;
         public final String kind;
         public final boolean locked;
+        public final SupportEnvironment environment;
+        public final boolean poleRequired;
+        public final boolean avoided;
+        public final boolean platformNear;
+        public final boolean turnoutNear;
 
         Support(long segmentId, int index, double s, double centerX, double centerY, double centerZ,
                 double poleX, double poleZ, double anchorX, double anchorY, double anchorZ,
                 double yaw, double stagger, double height, double curvatureRadius, double spacing,
-                String kind, boolean locked) {
+                String kind, boolean locked, SupportEnvironment environment, boolean poleRequired,
+                boolean avoided, boolean platformNear, boolean turnoutNear) {
             this.segmentId = segmentId;
             this.index = index;
             this.s = s;
@@ -733,6 +823,11 @@ public final class EditorState {
             this.spacing = spacing;
             this.kind = kind;
             this.locked = locked;
+            this.environment = environment;
+            this.poleRequired = poleRequired;
+            this.avoided = avoided;
+            this.platformNear = platformNear;
+            this.turnoutNear = turnoutNear;
         }
 
         public String kindKey() {
@@ -768,10 +863,17 @@ public final class EditorState {
         return null;
     }
 
+    private static CatenaryConfig.MsdPart findPartForStyle(CatenaryConfig config, String styleId, String partId) {
+        if (styleId != null && styleId.startsWith("style_")) {
+            return AssetLibrary.findPart(styleParts(styleId), partId);
+        }
+        return findPart(config, partId);
+    }
+
     private static String segmentStyleId(DraftSegment segment) {
         String style = segment == null ? null
                 : (segment.styleId != null && !segment.styleId.isEmpty() ? segment.styleId : segment.preset);
-        if (style == null || !CatenaryConfig.TEMPLATE_IDS.contains(style)) {
+        if (style == null || !isStyleAvailable(style)) {
             return getStyleId();
         }
         return style;
@@ -802,13 +904,14 @@ public final class EditorState {
             return result;
         }
         String style = segmentStyleId(segment);
-        String kind = "double_track_double_arm".equals(style) ? "double_arm"
-                : "gantry".equals(style) ? "gantry" : "single_arm";
+        String templateStyle = styleTemplateOf(style);
+        String kind = SupportRules.styleKind(templateStyle);
+        List<CatenaryConfig.MsdPart> stylePartList = styleParts(style);
         double staggerMagnitude = profile.stagger;
         double poleOffset = profile.poleOffset;
         double heightMin = Double.NEGATIVE_INFINITY;
         double heightMax = Double.POSITIVE_INFINITY;
-        CatenaryConfig.MsdPart armPart = findPart(config, kind);
+        CatenaryConfig.MsdPart armPart = AssetLibrary.findPart(stylePartList, kind);
         if (armPart != null) {
             double minHeight = Math.min(armPart.minHeight, armPart.maxHeight);
             double maxHeight = Math.max(armPart.minHeight, armPart.maxHeight);
@@ -818,7 +921,7 @@ public final class EditorState {
             double maxSide = Math.max(armPart.minSideOffset, armPart.maxSideOffset);
             staggerMagnitude = maxSide <= 0.0 ? 0.0 : clamp(staggerMagnitude, Math.max(0.0, minSide), maxSide);
         }
-        CatenaryConfig.MsdPart polePart = findPart(config, "pole");
+        CatenaryConfig.MsdPart polePart = AssetLibrary.findPart(stylePartList, "pole");
         if (polePart != null) {
             double minHeight = Math.min(polePart.minHeight, polePart.maxHeight);
             double maxHeight = Math.max(polePart.minHeight, polePart.maxHeight);
@@ -901,8 +1004,19 @@ public final class EditorState {
                 anchorZ += override.offsetZ;
                 yaw = normalizeYaw(yaw + override.yawOffset);
             }
+            MinecraftClient client = MinecraftClient.getInstance();
+            SupportSiteInspector.Site site = SupportSiteInspector.inspect(
+                    client == null ? null : client.world, centerX, centerY, centerZ,
+                    poleX, poleZ, height, point.tangentX, point.tangentZ);
+            SupportEnvironment environment = site.environment;
+            String effectiveKind = SupportRules.resolveKind(kind, segment.forcedForm,
+                    environment, site.platformNear);
+            boolean poleRequired = SupportRules.poleRequired(environment);
+            boolean avoided = site.turnoutNear;
             result.add(new Support(segment.id, i, at, centerX, centerY, centerZ, poleX, poleZ,
-                    anchorX, anchorY, anchorZ, yaw, stagger, height, radius, spacingToPrev, kind, locked));
+                    anchorX, anchorY, anchorZ, yaw, stagger, height, radius, spacingToPrev,
+                    effectiveKind, locked, environment, poleRequired, avoided,
+                    site.platformNear, site.turnoutNear));
         }
         return result;
     }
@@ -928,7 +1042,9 @@ public final class EditorState {
         double bestDistance = maxDistance;
         for (Support support : layoutAllSupports()) {
             double anchorDist = Math.hypot(support.anchorX - worldX, support.anchorZ - worldZ);
-            double poleDist = Math.hypot(support.poleX - worldX, support.poleZ - worldZ);
+            double poleDist = support.poleRequired
+                    ? Math.hypot(support.poleX - worldX, support.poleZ - worldZ)
+                    : Double.MAX_VALUE;
             double distance = Math.min(anchorDist, poleDist);
             if (distance <= bestDistance) {
                 bestDistance = distance;
@@ -1442,6 +1558,15 @@ public final class EditorState {
         }
         segment.nodes = reversed;
         segment.curveBulge = -segment.curveBulge;
+        if (segment.connectorsCustomized && segment.connectors != null) {
+            List<DraftConnector> reversedConnectors = new ArrayList<>(segment.connectors.size());
+            for (int i = segment.connectors.size() - 1; i >= 0; i--) {
+                DraftConnector connector = segment.connectors.get(i);
+                connector.yaw = normalizeYaw(connector.yaw + 180.0);
+                reversedConnectors.add(connector);
+            }
+            segment.connectors = reversedConnectors;
+        }
         if (segment.supportOverrides != null && supportCount > 0) {
             for (DraftSupportOverride override : segment.supportOverrides) {
                 if (override != null) {
@@ -1484,6 +1609,81 @@ public final class EditorState {
             markDirty();
         }
         return changed;
+    }
+
+    /**
+     * 双指手势实时调整曲率与坡度（不记录撤销，由调用方在开始时记录）。
+     */
+    public static boolean applyGestureGeometrySilent(long segmentId, double bulge, double startY, double endY) {
+        DraftSegment segment = mutableSegment(segmentId);
+        if (segment == null || segment.nodes.size() < 2 || !isFinite(bulge, startY, endY)) {
+            return false;
+        }
+        segment.nodes.get(0).y = startY;
+        segment.nodes.get(segment.nodes.size() - 1).y = endY;
+        if (GeometryMode.fromKey(segment.geometryMode) == GeometryMode.STRAIGHT
+                && Math.abs(bulge) > 1e-4) {
+            segment.geometryMode = GeometryMode.ARC.key();
+        }
+        segment.curveBulge = clamp(bulge, -64.0, 64.0);
+        regenerateSegmentGeometry(segment, false);
+        markDirty();
+        return true;
+    }
+
+    public static int adjustSelectedSlope(double delta) {
+        if (!isFinite(delta) || delta == 0.0) {
+            return 0;
+        }
+        List<DraftSegment> selected = selectedMutableSegments();
+        if (selected.isEmpty()) {
+            return 0;
+        }
+        recordHistory();
+        int changed = 0;
+        for (DraftSegment segment : selected) {
+            int count = segment.nodes.size();
+            if (count < 2) {
+                continue;
+            }
+            for (int i = 0; i < count; i++) {
+                segment.nodes.get(i).y += delta * i / (double) (count - 1);
+            }
+            changed++;
+        }
+        if (changed > 0) {
+            markDirty();
+        }
+        return changed;
+    }
+
+    public static boolean applySegmentEndpoints(long segmentId, double x1, double y1, double z1,
+                                                double x2, double y2, double z2, double bulge) {
+        DraftSegment segment = mutableSegment(segmentId);
+        if (segment == null || segment.nodes.size() < 2
+                || !isFinite(x1, y1, z1, x2, y2, z2, bulge)) {
+            return false;
+        }
+        if (Math.hypot(x2 - x1, z2 - z1) < 0.25) {
+            return false;
+        }
+        recordHistory();
+        DraftNode first = segment.nodes.get(0);
+        DraftNode last = segment.nodes.get(segment.nodes.size() - 1);
+        first.x = x1;
+        first.y = y1;
+        first.z = z1;
+        last.x = x2;
+        last.y = y2;
+        last.z = z2;
+        if (GeometryMode.fromKey(segment.geometryMode) == GeometryMode.STRAIGHT
+                && Math.abs(bulge) > 1e-4) {
+            segment.geometryMode = GeometryMode.ARC.key();
+        }
+        segment.curveBulge = clamp(bulge, -64.0, 64.0);
+        regenerateSegmentGeometry(segment, true);
+        markDirty();
+        return true;
     }
 
     public static boolean isSegmentEndpoint(long segmentId, long nodeId) {
@@ -1545,6 +1745,233 @@ public final class EditorState {
         segment.verticalCurve = false;
         markDirty();
         return segment.id;
+    }
+
+    public static String cycleSegmentForcedForm(long segmentId) {
+        DraftSegment segment = mutableSegment(segmentId);
+        if (segment == null) {
+            return null;
+        }
+        recordHistory();
+        segment.forcedForm = SupportRules.cycleForm(segment.forcedForm);
+        markDirty();
+        return segment.forcedForm;
+    }
+
+    public static String forcedFormDisplay(String form) {
+        if (!SupportRules.isValidForm(form)) {
+            return tr("editor.mtr_catenary_tool.form_auto");
+        }
+        return tr("settings.mtr_catenary_tool.mapping.part." + form);
+    }
+
+    // ---------------------------------------------------------------------
+    // 连接器节点（自动生成 / 手动增删 / 顺序调整）
+    // ---------------------------------------------------------------------
+
+    private static final class PolylineProjection {
+        double x;
+        double y;
+        double z;
+        double yaw;
+        double tangentX;
+        double tangentZ;
+        double distance;
+    }
+
+    private static PolylineProjection projectOnPolyline(List<DraftNode> nodes, double worldX, double worldZ) {
+        PolylineProjection best = null;
+        double bestDist = Double.MAX_VALUE;
+        double cumulative = 0.0;
+        for (int i = 1; i < nodes.size(); i++) {
+            DraftNode a = nodes.get(i - 1);
+            DraftNode b = nodes.get(i);
+            double dx = b.x - a.x;
+            double dz = b.z - a.z;
+            double len2 = dx * dx + dz * dz;
+            if (len2 < 1e-9) {
+                continue;
+            }
+            double len = Math.sqrt(len2);
+            double t = ((worldX - a.x) * dx + (worldZ - a.z) * dz) / len2;
+            t = Math.max(0.0, Math.min(1.0, t));
+            double px = a.x + dx * t;
+            double pz = a.z + dz * t;
+            double dist = Math.hypot(worldX - px, worldZ - pz);
+            if (dist < bestDist) {
+                bestDist = dist;
+                PolylineProjection projection = new PolylineProjection();
+                projection.x = px;
+                projection.y = a.y + (b.y - a.y) * t;
+                projection.z = pz;
+                projection.tangentX = dx / len;
+                projection.tangentZ = dz / len;
+                projection.yaw = normalizeYaw(Math.toDegrees(Math.atan2(dx, dz)));
+                projection.distance = cumulative + len * t;
+                best = projection;
+            }
+            cumulative += len;
+        }
+        return best;
+    }
+
+    public static List<DraftConnector> listConnectors(DraftSegment segment) {
+        List<DraftConnector> result = new ArrayList<>();
+        if (segment == null) {
+            return result;
+        }
+        if (segment.connectorsCustomized) {
+            if (segment.connectors != null) {
+                for (DraftConnector connector : segment.connectors) {
+                    if (connector != null) {
+                        result.add(connector.copy());
+                    }
+                }
+            }
+            return result;
+        }
+        for (Support support : layoutSupports(segment)) {
+            if (support.avoided) {
+                continue;
+            }
+            DraftConnector connector = new DraftConnector();
+            connector.id = -(support.index + 1L);
+            connector.x = support.anchorX;
+            connector.y = support.anchorY;
+            connector.z = support.anchorZ;
+            connector.yaw = support.yaw;
+            result.add(connector);
+        }
+        return result;
+    }
+
+    public static List<DraftConnector> listConnectors(long segmentId) {
+        return listConnectors(getSegment(segmentId));
+    }
+
+    private static void materializeConnectors(DraftSegment segment) {
+        if (segment.connectorsCustomized) {
+            if (segment.connectors == null) {
+                segment.connectors = new ArrayList<>();
+            }
+            return;
+        }
+        List<DraftConnector> auto = listConnectors(segment);
+        segment.connectors = new ArrayList<>(auto.size());
+        for (DraftConnector connector : auto) {
+            DraftConnector copy = connector.copy();
+            copy.id = draft.nextId++;
+            segment.connectors.add(copy);
+        }
+        segment.connectorsCustomized = true;
+    }
+
+    public static long addConnectorAt(long segmentId, double worldX, double worldZ) {
+        DraftSegment segment = mutableSegment(segmentId);
+        if (segment == null || segment.nodes.size() < 2) {
+            return -1L;
+        }
+        PolylineProjection projection = projectOnPolyline(segment.nodes, worldX, worldZ);
+        if (projection == null) {
+            return -1L;
+        }
+        CatenaryConfig config = CatenaryConfig.get();
+        recordHistory();
+        materializeConnectors(segment);
+        DraftConnector connector = new DraftConnector();
+        connector.id = draft.nextId++;
+        connector.x = projection.x;
+        connector.y = projection.y + config.profile.supportHeight;
+        connector.z = projection.z;
+        connector.yaw = snapYaw(projection.yaw);
+        int insertAt = segment.connectors.size();
+        for (int i = 0; i < segment.connectors.size(); i++) {
+            DraftConnector existing = segment.connectors.get(i);
+            PolylineProjection existingProjection = projectOnPolyline(segment.nodes, existing.x, existing.z);
+            if (existingProjection != null && existingProjection.distance > projection.distance) {
+                insertAt = i;
+                break;
+            }
+        }
+        segment.connectors.add(insertAt, connector);
+        markDirty();
+        return connector.id;
+    }
+
+    public static long removeNearestConnector(long segmentId, double worldX, double worldZ, double maxDistance) {
+        DraftSegment segment = mutableSegment(segmentId);
+        if (segment == null) {
+            return -1L;
+        }
+        List<DraftConnector> effective = listConnectors(segment);
+        int bestIndex = -1;
+        double bestDist = maxDistance;
+        for (int i = 0; i < effective.size(); i++) {
+            DraftConnector connector = effective.get(i);
+            double dist = Math.hypot(connector.x - worldX, connector.z - worldZ);
+            if (dist <= bestDist) {
+                bestDist = dist;
+                bestIndex = i;
+            }
+        }
+        if (bestIndex < 0) {
+            return -1L;
+        }
+        long removedId = effective.get(bestIndex).id;
+        recordHistory();
+        materializeConnectors(segment);
+        if (bestIndex < segment.connectors.size()) {
+            removedId = segment.connectors.remove(bestIndex).id;
+        }
+        markDirty();
+        return removedId;
+    }
+
+    public static boolean moveNearestConnector(long segmentId, double worldX, double worldZ,
+                                               double maxDistance, int delta) {
+        DraftSegment segment = mutableSegment(segmentId);
+        if (segment == null || delta == 0) {
+            return false;
+        }
+        List<DraftConnector> effective = listConnectors(segment);
+        int bestIndex = -1;
+        double bestDist = maxDistance;
+        for (int i = 0; i < effective.size(); i++) {
+            DraftConnector connector = effective.get(i);
+            double dist = Math.hypot(connector.x - worldX, connector.z - worldZ);
+            if (dist <= bestDist) {
+                bestDist = dist;
+                bestIndex = i;
+            }
+        }
+        int target = bestIndex + delta;
+        if (bestIndex < 0 || target < 0 || target >= effective.size()) {
+            return false;
+        }
+        recordHistory();
+        materializeConnectors(segment);
+        if (target < segment.connectors.size()) {
+            Collections.swap(segment.connectors, bestIndex, target);
+        }
+        markDirty();
+        return true;
+    }
+
+    public static boolean clearCustomConnectors(long segmentId) {
+        DraftSegment segment = mutableSegment(segmentId);
+        if (segment == null) {
+            return false;
+        }
+        if (!segment.connectorsCustomized && (segment.connectors == null || segment.connectors.isEmpty())) {
+            return false;
+        }
+        recordHistory();
+        segment.connectorsCustomized = false;
+        if (segment.connectors != null) {
+            segment.connectors.clear();
+        }
+        markDirty();
+        return true;
     }
 
     // ---------------------------------------------------------------------
@@ -1722,6 +2149,11 @@ public final class EditorState {
         }
         appendConfigIssues(config, segments, checkedStyles, issues);
         appendCollisionIssues(config, segments, issues);
+        if (config.checkbox.checkConnectionNodes) {
+            for (DraftSegment segment : segments) {
+                appendConnectorIssues(config, segment, issues);
+            }
+        }
         return new Validation(issues.isEmpty(), issues, metrics, segments.size(), nodes, calibrated,
                 selectedOnly && hasSelectedSegments());
     }
@@ -1732,7 +2164,7 @@ public final class EditorState {
             for (String style : checkedStyles) {
                 List<String> missing = new ArrayList<>();
                 for (String partId : requiredPartsForStyle(style)) {
-                    CatenaryConfig.MsdPart part = findPart(config, partId);
+                    CatenaryConfig.MsdPart part = findPartForStyle(config, style, partId);
                     if (part == null || part.blockIds == null || part.blockIds.isEmpty()) {
                         missing.add(partId);
                     }
@@ -1744,40 +2176,50 @@ public final class EditorState {
             }
         }
         if (config.checkbox.checkConnectionNodes) {
-            CatenaryConfig.MsdPart node = findPart(config, "node");
-            if (node == null || node.blockIds == null || node.blockIds.isEmpty()) {
-                issues.add(Text.translatable("validation.mtr_catenary_tool.connection_nodes",
-                        styleName(getStyleId())));
+            for (String style : checkedStyles) {
+                CatenaryConfig.MsdPart node = findPartForStyle(config, style, "node");
+                if (node == null || node.blockIds == null || node.blockIds.isEmpty()) {
+                    issues.add(Text.translatable("validation.mtr_catenary_tool.connection_nodes",
+                            styleName(style)));
+                    break;
+                }
             }
         }
         if (config.checkbox.checkBlockExists || config.checkbox.preventNonMsdGeneration
                 || config.checkbox.warnNonMsdBlocks) {
             List<String> nonMsd = new ArrayList<>();
             List<String> missingBlocks = new ArrayList<>();
+            List<CatenaryConfig.MsdPart> allParts = new ArrayList<>();
             if (config.msdMapping != null && config.msdMapping.parts != null) {
-                for (CatenaryConfig.MsdPart part : config.msdMapping.parts) {
-                    if (part == null || part.blockIds == null) {
-                        continue;
+                allParts.addAll(config.msdMapping.parts);
+            }
+            for (String style : checkedStyles) {
+                if (style != null && style.startsWith("style_")) {
+                    allParts.addAll(styleParts(style));
+                }
+            }
+            for (CatenaryConfig.MsdPart part : allParts) {
+                if (part == null || part.blockIds == null) {
+                    continue;
+                }
+                for (String blockId : part.blockIds) {
+                    if (!CatenaryConfig.isMsdBlockId(blockId)) {
+                        if (!nonMsd.contains(blockId)) {
+                            nonMsd.add(blockId);
+                        }
                     }
+                }
+                if (config.checkbox.checkBlockExists && !part.blockIds.isEmpty()) {
+                    boolean exists = false;
                     for (String blockId : part.blockIds) {
-                        if (!CatenaryConfig.isMsdBlockId(blockId)) {
-                            if (!nonMsd.contains(blockId)) {
-                                nonMsd.add(blockId);
-                            }
+                        Identifier id = Identifier.tryParse(blockId);
+                        if (id != null && Registries.BLOCK.containsId(id)) {
+                            exists = true;
+                            break;
                         }
                     }
-                    if (config.checkbox.checkBlockExists && !part.blockIds.isEmpty()) {
-                        boolean exists = false;
-                        for (String blockId : part.blockIds) {
-                            Identifier id = Identifier.tryParse(blockId);
-                            if (id != null && Registries.BLOCK.containsId(id)) {
-                                exists = true;
-                                break;
-                            }
-                        }
-                        if (!exists) {
-                            missingBlocks.add(part.primaryBlockId());
-                        }
+                    if (!exists && part.primaryBlockId() != null && !missingBlocks.contains(part.primaryBlockId())) {
+                        missingBlocks.add(part.primaryBlockId());
                     }
                 }
             }
@@ -1806,9 +2248,8 @@ public final class EditorState {
             }
             String label = segment.id + (segment.name == null || segment.name.isEmpty() ? "" : " " + segment.name);
             String style = segmentStyleId(segment);
-            String kind = "double_track_double_arm".equals(style) ? "double_arm"
-                    : "gantry".equals(style) ? "gantry" : "single_arm";
-            CatenaryConfig.MsdPart armPart = findPart(config, kind);
+            String kind = SupportRules.styleKind(styleTemplateOf(style));
+            CatenaryConfig.MsdPart armPart = findPartForStyle(config, style, kind);
             double minHeight = Double.NEGATIVE_INFINITY;
             double maxHeight = Double.POSITIVE_INFINITY;
             if (armPart != null) {
@@ -1820,6 +2261,9 @@ public final class EditorState {
             boolean heightReported = false;
             boolean overlapReported = false;
             for (Support support : supports) {
+                if (support.avoided) {
+                    continue;
+                }
                 if (config.checkbox.checkSpanLength && !spanReported && support.index > 0
                         && support.spacing > config.profile.mastSpacing * 1.5 + 1e-6) {
                     issues.add(Text.translatable("validation.mtr_catenary_tool.span_length", label,
@@ -1843,8 +2287,10 @@ public final class EditorState {
                     }
                 }
                 if (config.checkbox.checkOverlap && !overlapReported) {
-                    BlockPos polePos = new BlockPos((int) Math.floor(support.poleX),
-                            (int) Math.floor(support.centerY), (int) Math.floor(support.poleZ));
+                    BlockPos polePos = new BlockPos(
+                            (int) Math.floor(support.poleRequired ? support.poleX : support.anchorX),
+                            (int) Math.floor(support.centerY),
+                            (int) Math.floor(support.poleRequired ? support.poleZ : support.anchorZ));
                     if (!polePositions.add(polePos)) {
                         issues.add(Text.translatable("validation.mtr_catenary_tool.overlap", label,
                                 String.valueOf(support.index + 1)));
@@ -1879,7 +2325,53 @@ public final class EditorState {
                 }
             }
         }
+        if (config.checkbox.checkConnectionNodes) {
+            appendConnectorIssues(config, segment, issues);
+        }
         return issues.isEmpty();
+    }
+
+    private static void appendConnectorIssues(CatenaryConfig config, DraftSegment segment, List<Text> issues) {
+        if (config == null || segment == null || segment.nodes.size() < 2) {
+            return;
+        }
+        List<DraftConnector> connectors = listConnectors(segment);
+        if (connectors.isEmpty()) {
+            return;
+        }
+        String label = segmentLabel(segment);
+        boolean duplicateReported = false;
+        boolean misplacedReported = false;
+        for (int i = 0; i < connectors.size(); i++) {
+            DraftConnector connector = connectors.get(i);
+            if (!duplicateReported) {
+                for (int j = i + 1; j < connectors.size(); j++) {
+                    DraftConnector other = connectors.get(j);
+                    if (Math.hypot(connector.x - other.x, connector.z - other.z) < 0.5
+                            && Math.abs(connector.y - other.y) < 0.5) {
+                        issues.add(Text.translatable("validation.mtr_catenary_tool.connector_duplicate",
+                                label, String.valueOf(i + 1), String.valueOf(j + 1)));
+                        duplicateReported = true;
+                        break;
+                    }
+                }
+            }
+            if (!misplacedReported) {
+                PolylineProjection projection = projectOnPolyline(segment.nodes, connector.x, connector.z);
+                if (projection == null) {
+                    continue;
+                }
+                double lateral = Math.hypot(connector.x - projection.x, connector.z - projection.z);
+                double heightOffset = connector.y - (projection.y + config.profile.supportHeight);
+                double maxLateral = Math.max(2.0,
+                        config.profile.stagger + config.profile.poleOffset + 1.0);
+                if (lateral > maxLateral || Math.abs(heightOffset) > 3.0) {
+                    issues.add(Text.translatable("validation.mtr_catenary_tool.connector_off_path",
+                            label, String.valueOf(i + 1)));
+                    misplacedReported = true;
+                }
+            }
+        }
     }
 
     private static void collectGeometryIssues(DraftSegment segment, CatenaryConfig config, List<Text> issues) {
@@ -2367,6 +2859,9 @@ public final class EditorState {
     }
 
     public static int colorForPreset(String preset) {
+        if (preset != null && preset.startsWith("style_")) {
+            preset = styleTemplateOf(preset);
+        }
         if ("double_track_double_arm".equals(preset)) {
             return 0xFFF59E0B;
         }
@@ -2404,7 +2899,7 @@ public final class EditorState {
         if (points.size() < 2) {
             return -1L;
         }
-        String style = preset == null || !CatenaryConfig.TEMPLATE_IDS.contains(preset) ? getStyleId() : preset;
+        String style = preset == null || !isStyleAvailable(preset) ? getStyleId() : preset;
         recordHistory();
         DraftSegment segment = new DraftSegment();
         segment.id = draft.nextId++;
@@ -2435,7 +2930,7 @@ public final class EditorState {
 
     public static boolean setSegmentStyle(long segmentId, String styleId) {
         DraftSegment segment = mutableSegment(segmentId);
-        if (segment == null || styleId == null || !CatenaryConfig.TEMPLATE_IDS.contains(styleId)) {
+        if (segment == null || styleId == null || !isStyleAvailable(styleId)) {
             return false;
         }
         recordHistory();
@@ -2454,8 +2949,9 @@ public final class EditorState {
             return null;
         }
         String current = segment.styleId == null || segment.styleId.isEmpty() ? getStyleId() : segment.styleId;
-        int index = CatenaryConfig.TEMPLATE_IDS.indexOf(current);
-        String next = CatenaryConfig.TEMPLATE_IDS.get((index + 1) % CatenaryConfig.TEMPLATE_IDS.size());
+        List<String> styles = AssetLibrary.get().enabledStyleIds();
+        int index = styles.indexOf(current);
+        String next = styles.get((index + 1) % styles.size());
         return setSegmentStyle(segmentId, next) ? next : null;
     }
 
@@ -2485,7 +2981,7 @@ public final class EditorState {
 
     public static int setSegmentsStyleForSelected(String styleId) {
         int changed = 0;
-        if (!hasSelectedSegments() || styleId == null || !CatenaryConfig.TEMPLATE_IDS.contains(styleId)) {
+        if (!hasSelectedSegments() || styleId == null || !isStyleAvailable(styleId)) {
             return 0;
         }
         recordHistory();
@@ -2749,11 +3245,26 @@ public final class EditorState {
             segment.geometryMode = source.geometryMode;
             segment.curveBulge = source.curveBulge;
             segment.verticalCurve = source.verticalCurve;
+            segment.forcedForm = source.forcedForm == null ? "" : source.forcedForm;
+            segment.connectorsCustomized = source.connectorsCustomized;
             if (source.supportOverrides != null) {
                 for (DraftSupportOverride override : source.supportOverrides) {
                     if (override != null) {
                         segment.supportOverrides.add(override.copy());
                     }
+                }
+            }
+            if (source.connectors != null) {
+                for (DraftConnector sourceConnector : source.connectors) {
+                    if (sourceConnector == null) {
+                        continue;
+                    }
+                    DraftConnector connector = sourceConnector.copy();
+                    connector.id = draft.nextId++;
+                    connector.x += dx;
+                    connector.y += dy;
+                    connector.z += dz;
+                    segment.connectors.add(connector);
                 }
             }
             for (DraftNode sourceNode : source.nodes) {
@@ -2806,6 +3317,20 @@ public final class EditorState {
                     node.yaw = normalizeYaw(180.0 - node.yaw);
                 }
             }
+            if (segment.connectors != null) {
+                for (DraftConnector connector : segment.connectors) {
+                    if (connector == null) {
+                        continue;
+                    }
+                    if (flipX) {
+                        connector.x = 2.0 * cx - connector.x;
+                        connector.yaw = normalizeYaw(-connector.yaw);
+                    } else {
+                        connector.z = 2.0 * cz - connector.z;
+                        connector.yaw = normalizeYaw(180.0 - connector.yaw);
+                    }
+                }
+            }
         }
         markDirty();
         return true;
@@ -2842,6 +3367,18 @@ public final class EditorState {
                 node.x = cx + dx * cos - dz * sin;
                 node.z = cz + dx * sin + dz * cos;
                 node.yaw = normalizeYaw(node.yaw - degrees);
+            }
+            if (segment.connectors != null) {
+                for (DraftConnector connector : segment.connectors) {
+                    if (connector == null) {
+                        continue;
+                    }
+                    double dx = connector.x - cx;
+                    double dz = connector.z - cz;
+                    connector.x = cx + dx * cos - dz * sin;
+                    connector.z = cz + dx * sin + dz * cos;
+                    connector.yaw = normalizeYaw(connector.yaw - degrees);
+                }
             }
         }
         markDirty();
@@ -3038,6 +3575,15 @@ public final class EditorState {
             node.y += dy;
             node.z += dz;
         }
+        if (segment.connectors != null) {
+            for (DraftConnector connector : segment.connectors) {
+                if (connector != null) {
+                    connector.x += dx;
+                    connector.y += dy;
+                    connector.z += dz;
+                }
+            }
+        }
     }
 
     private static boolean isFinite(double... values) {
@@ -3099,6 +3645,24 @@ public final class EditorState {
         }
     }
 
+    public static final class DraftConnector {
+        public long id;
+        public double x;
+        public double y;
+        public double z;
+        public double yaw;
+
+        public DraftConnector copy() {
+            DraftConnector copy = new DraftConnector();
+            copy.id = id;
+            copy.x = x;
+            copy.y = y;
+            copy.z = z;
+            copy.yaw = yaw;
+            return copy;
+        }
+    }
+
     public static final class DraftSegment {
         public long id;
         public String name = "";
@@ -3109,8 +3673,11 @@ public final class EditorState {
         public String geometryMode = "straight";
         public double curveBulge = 0.0;
         public boolean verticalCurve = false;
+        public String forcedForm = "";
+        public boolean connectorsCustomized = false;
         public List<DraftNode> nodes = new ArrayList<>();
         public List<DraftSupportOverride> supportOverrides = new ArrayList<>();
+        public List<DraftConnector> connectors = new ArrayList<>();
 
         public DraftSegment copy() {
             DraftSegment copy = new DraftSegment();
@@ -3123,6 +3690,8 @@ public final class EditorState {
             copy.geometryMode = geometryMode == null ? "straight" : geometryMode;
             copy.curveBulge = curveBulge;
             copy.verticalCurve = verticalCurve;
+            copy.forcedForm = forcedForm == null ? "" : forcedForm;
+            copy.connectorsCustomized = connectorsCustomized;
             copy.nodes = new ArrayList<>(nodes.size());
             for (DraftNode node : nodes) {
                 copy.nodes.add(node.copy());
@@ -3132,6 +3701,14 @@ public final class EditorState {
                 for (DraftSupportOverride override : supportOverrides) {
                     if (override != null) {
                         copy.supportOverrides.add(override.copy());
+                    }
+                }
+            }
+            if (connectors != null) {
+                copy.connectors = new ArrayList<>(connectors.size());
+                for (DraftConnector connector : connectors) {
+                    if (connector != null) {
+                        copy.connectors.add(connector.copy());
                     }
                 }
             }
@@ -3204,6 +3781,34 @@ public final class EditorState {
                 if (!Double.isFinite(segment.curveBulge)) {
                     segment.curveBulge = 0.0;
                 }
+                if (segment.forcedForm == null || !SupportRules.isValidForm(segment.forcedForm)) {
+                    segment.forcedForm = "";
+                }
+                if (segment.connectors == null) {
+                    segment.connectors = new ArrayList<>();
+                }
+                List<DraftConnector> cleanedConnectors = new ArrayList<>();
+                for (DraftConnector connector : segment.connectors) {
+                    if (connector == null) {
+                        continue;
+                    }
+                    if (connector.id <= 0 || !usedIds.add(connector.id)) {
+                        while (usedIds.contains(autoId)) {
+                            autoId++;
+                        }
+                        connector.id = autoId;
+                        usedIds.add(autoId);
+                        autoId++;
+                    }
+                    if (!isFinite(connector.x, connector.y, connector.z, connector.yaw)) {
+                        connector.x = Double.isFinite(connector.x) ? connector.x : 0.0;
+                        connector.y = Double.isFinite(connector.y) ? connector.y : 0.0;
+                        connector.z = Double.isFinite(connector.z) ? connector.z : 0.0;
+                        connector.yaw = Double.isFinite(connector.yaw) ? normalizeYaw(connector.yaw) : 0.0;
+                    }
+                    cleanedConnectors.add(connector);
+                }
+                segment.connectors = cleanedConnectors;
                 if (segment.nodes == null) {
                     segment.nodes = new ArrayList<>();
                 }

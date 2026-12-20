@@ -55,6 +55,7 @@ public final class ClientGeneration {
         request.profile.poleOffset = profile.poleOffset;
         request.profile.dropperSpacing = profile.dropperSpacing;
         request.profile.anchorRopeLength = profile.anchorRopeLength;
+        request.profile.sectionLength = profile.sectionLength;
         request.profile.designSpeed = profile.designSpeed;
         request.profile.tension = profile.tension;
         request.profile.snapAngle = profile.snapAngle;
@@ -92,6 +93,35 @@ public final class ClientGeneration {
             spec.name = segment.name;
             spec.styleId = segment.styleId;
             spec.preset = segment.preset;
+            spec.forcedForm = segment.forcedForm;
+            spec.connectorsCustomized = segment.connectorsCustomized;
+            String segmentStyle = segment.styleId != null && !segment.styleId.isEmpty()
+                    ? segment.styleId : segment.preset;
+            if (segmentStyle == null || segmentStyle.isEmpty()) {
+                segmentStyle = EditorState.getStyleId();
+            }
+            spec.styleTemplate = EditorState.styleTemplateOf(segmentStyle);
+            if (segmentStyle.startsWith("style_")) {
+                for (CatenaryConfig.MsdPart part : EditorState.styleParts(segmentStyle)) {
+                    GenerationRequest.PartSpec partSpec = toPartSpec(part);
+                    if (partSpec.id != null) {
+                        spec.parts.put(partSpec.id, partSpec);
+                    }
+                }
+            }
+            if (segment.connectors != null) {
+                for (EditorState.DraftConnector connector : segment.connectors) {
+                    if (connector == null) {
+                        continue;
+                    }
+                    GenerationRequest.ConnectorSpec connectorSpec = new GenerationRequest.ConnectorSpec();
+                    connectorSpec.x = connector.x;
+                    connectorSpec.y = connector.y;
+                    connectorSpec.z = connector.z;
+                    connectorSpec.yaw = connector.yaw;
+                    spec.connectors.add(connectorSpec);
+                }
+            }
             for (EditorState.DraftNode node : segment.nodes) {
                 GenerationRequest.NodeSpec nodeSpec = new GenerationRequest.NodeSpec();
                 nodeSpec.x = node.x;
@@ -121,11 +151,32 @@ public final class ClientGeneration {
         return request;
     }
 
+    private static GenerationRequest.PartSpec toPartSpec(CatenaryConfig.MsdPart part) {
+        GenerationRequest.PartSpec spec = new GenerationRequest.PartSpec();
+        spec.id = part.id;
+        if (part.blockIds != null) {
+            spec.blockIds = new ArrayList<>(part.blockIds);
+        }
+        spec.yawOffset = part.yawOffset;
+        spec.pitchOffset = part.pitchOffset;
+        spec.rollOffset = part.rollOffset;
+        spec.anchorX = part.anchorX;
+        spec.anchorY = part.anchorY;
+        spec.anchorZ = part.anchorZ;
+        spec.minHeight = part.minHeight;
+        spec.maxHeight = part.maxHeight;
+        spec.minSideOffset = part.minSideOffset;
+        spec.maxSideOffset = part.maxSideOffset;
+        spec.calibrated = part.calibrated;
+        return spec;
+    }
+
     public static List<PlacementSpec> previewPlan() {
         long signature = previewSignature();
         if (signature != cachedSignature) {
             cachedSignature = signature;
-            cachedPreview = GenerationPlanner.build(buildRequest(false, "all"));
+            MinecraftClient client = MinecraftClient.getInstance();
+            cachedPreview = GenerationPlanner.build(buildRequest(false, "all"), client == null ? null : client.world);
         }
         return cachedPreview;
     }
@@ -139,6 +190,9 @@ public final class ClientGeneration {
         hash = hash * 31L + Double.hashCode(p.stagger);
         hash = hash * 31L + Double.hashCode(p.poleOffset);
         hash = hash * 31L + Double.hashCode(p.curveMinRadius);
+        hash = hash * 31L + Double.hashCode(p.anchorRopeLength);
+        hash = hash * 31L + Double.hashCode(p.sectionLength);
+        hash = hash * 31L + Double.hashCode(p.dropperSpacing);
         hash = hash * 31L + (p.curveAutoDensify ? 1 : 0);
         hash = hash * 31L + p.snapAngle;
         hash = hash * 31L + p.template.hashCode();

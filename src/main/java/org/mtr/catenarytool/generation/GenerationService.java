@@ -124,7 +124,12 @@ public final class GenerationService {
             sendStatus(player, failure("place", "message.mtr_catenary_tool.draft_empty"));
             return;
         }
-        List<PlacementSpec> placements = GenerationPlanner.build(request);
+        ServerWorld world = resolveWorld(player.getServer(), request.dimension);
+        if (world == null) {
+            sendStatus(player, failure("place", "message.mtr_catenary_tool.dimension_missing", request.dimension));
+            return;
+        }
+        List<PlacementSpec> placements = GenerationPlanner.build(request, world);
         if (placements.isEmpty()) {
             sendStatus(player, failure("place", "message.mtr_catenary_tool.plan_empty"));
             return;

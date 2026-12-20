@@ -4,7 +4,9 @@
   "version": "${version}",
   "name": "MTR Catenary Tool",
   "description": "Fabric 客户端/服务端辅助工具：基于 MTR 4.0+ 与 MSD 标准接触网数据，自动布设与校验接触网。",
-  "authors": [],
+  "authors": [
+    "琤陌"
+  ],
   "license": "MIT",
   "icon": "assets/mtr_catenary_tool/icon.png",
   "environment": "*",

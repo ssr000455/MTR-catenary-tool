@@ -118,12 +118,14 @@ public final class CatenaryConfig {
     public static final class Profile {
         public String name = "中国铁路 单线 简单链形悬挂";
         public String template = "single_track_single_arm";
+        public String styleId = "";
         public double mastSpacing = 45.0;
         public double supportHeight = 6.3;
         public double stagger = 0.2;
         public double poleOffset = 2.5;
         public double dropperSpacing = 6.0;
         public double anchorRopeLength = 1.2;
+        public double sectionLength = 500.0;
         public double designSpeed = 80.0;
         public double tension = 10.0;
         public int snapAngle = 8;
@@ -137,6 +139,9 @@ public final class CatenaryConfig {
             if (template == null || !TEMPLATE_IDS.contains(template)) {
                 template = TEMPLATE_IDS.get(0);
             }
+            if (styleId == null) {
+                styleId = "";
+            }
             if (snapAngle != 4 && snapAngle != 8 && snapAngle != 16) {
                 snapAngle = 8;
             }
@@ -146,6 +151,7 @@ public final class CatenaryConfig {
             poleOffset = clamp(poleOffset, 1.0, 5.0);
             dropperSpacing = clamp(dropperSpacing, 2.0, 12.0);
             anchorRopeLength = clamp(anchorRopeLength, 0.0, 3.0);
+            sectionLength = clamp(sectionLength, 100.0, 5000.0);
             designSpeed = clamp(designSpeed, 20.0, 250.0);
             tension = clamp(tension, 2.0, 25.0);
             curveMinRadius = clamp(curveMinRadius, 100.0, 2000.0);
@@ -237,6 +243,26 @@ public final class CatenaryConfig {
         public boolean calibrated;
 
         public MsdPart() {
+        }
+
+        public MsdPart copy() {
+            MsdPart copy = new MsdPart();
+            copy.id = id;
+            copy.label = label;
+            copy.blockIds = blockIds == null ? new ArrayList<>() : new ArrayList<>(blockIds);
+            copy.blockId = blockId;
+            copy.yawOffset = yawOffset;
+            copy.pitchOffset = pitchOffset;
+            copy.rollOffset = rollOffset;
+            copy.anchorX = anchorX;
+            copy.anchorY = anchorY;
+            copy.anchorZ = anchorZ;
+            copy.minHeight = minHeight;
+            copy.maxHeight = maxHeight;
+            copy.minSideOffset = minSideOffset;
+            copy.maxSideOffset = maxSideOffset;
+            copy.calibrated = calibrated;
+            return copy;
         }
 
         public MsdPart(String id, String label, double yawOffset, double pitchOffset, double rollOffset,

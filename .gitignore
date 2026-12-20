@@ -1,0 +1,28 @@
+# Gradle / 构建产物
+.gradle/
+build/
+out/
+*.class
+
+# 依赖 jar（MTR/MSD 等本地 libs）
+libs/
+*.jar
+
+# IDE / 本地环境
+.idea/
+*.iml
+.vscode/
+local.properties
+run/
+logs/
+crash-reports/
+
+# 系统与临时
+.DS_Store
+*.log
+*.tmp
+
+# 其他
+PROGRESS.md
+start.md
+*.txt

@@ -1,0 +1,6 @@
+{
+  "parent": "item/generated",
+  "textures": {
+    "layer0": "mtr_catenary_tool:item/catenary_tool"
+  }
+}
